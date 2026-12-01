@@ -3,8 +3,9 @@
 A session is ``{"cookies": [...], "identity": "<account holder>"}``. Its working
 copy is ``~/.config/myoralia-cli/config.json`` (chmod 600, written atomically);
 the ``claudine-secret auth`` broker mirrors it in the 1Password vault so any
-machine can load it. A ``config.pending`` marker sits next to the working copy
-while a save has not reached the vault yet.
+machine can load it. Only ``myoralia auth-sync`` writes the vault (a Touch ID
+prompt); every other save is local, and a ``config.pending`` marker sits next to
+the working copy until auth-sync pushes it.
 """
 
 import glob
@@ -218,7 +219,7 @@ def local_config():
     if not path.exists() and legacy.exists():
         os.replace(legacy, path)
         # The migrated copy has never reached the vault.
-        pending_path().touch(mode=0o600)
+        mark_pending()
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -286,20 +287,24 @@ def sync_to_vault(config):
     return meta
 
 
+def mark_pending():
+    """Flag the working copy as newer than the vault; without a broker it is the only copy."""
+    if Path(broker_helper()).exists():
+        pending_path().parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        pending_path().touch(mode=0o600)
+    else:
+        pending_path().unlink(missing_ok=True)
+
+
 def save_session(cookies, identity):
-    """Save the working copy, then sync it to the vault on a best-effort basis."""
-    config = {"cookies": cookies, "identity": identity}
-    path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    pending_path().touch(mode=0o600)
-    write_local(config)
-    meta = sync_to_vault(config)
+    """Save the working copy only; `myoralia auth-sync` is the single vault writer."""
+    # Marked first, so a crash mid-write never leaves a newer copy looking synced.
+    mark_pending()
+    write_local({"cookies": cookies, "identity": identity})
     if pending_path().exists():
-        log.warning(
-            "MyOralia session saved locally; vault synchronization is pending "
-            "(`myoralia auth-sync`)."
+        log.info(
+            "MyOralia session saved locally; run `myoralia auth-sync` to store it in the vault."
         )
-    return meta
 
 
 def forget_local():

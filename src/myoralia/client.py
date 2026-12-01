@@ -28,7 +28,7 @@ class Client:
     """A MyOralia session: given cookies as is, or else the saved one, falling back to Chrome's.
 
     Without explicit cookies, a saved session that turns out expired is replaced once
-    by the signed-in Chrome's, which is then saved (and synced to the vault).
+    by the signed-in Chrome's, which is then saved locally (pending for `auth-sync`).
     """
 
     def __init__(self, cookies=None):

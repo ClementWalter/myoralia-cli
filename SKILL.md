@@ -21,7 +21,8 @@ Start with `myoralia whoami --json`. The session is loaded from, in order: a
 local save not yet in the vault, the vault (`claudine-secret auth load
 myoralia`), then `~/.config/myoralia-cli/config.json`. On a Mac, an expired
 saved session is replaced by the signed-in Chrome's automatically and saved
-(and pushed to the vault). `myoralia auth-status --json` says where the session
+locally only: `myoralia auth-sync` is the only command that writes the vault
+(Touch ID), so a box sees a refresh only after it runs. `myoralia auth-status --json` says where the session
 lives (`source`: vault, pending, local, none) without secrets.
 
 If the session is missing or expired:
