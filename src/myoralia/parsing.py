@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlparse
 import click
 from bs4 import BeautifulSoup
 
-from .auth import ORIGIN, RECONNECT, SessionExpired
+from .auth import ORIGIN, SessionExpired, reconnect_hint
 
 BASE = ORIGIN + "/extranet/"
 
@@ -34,12 +34,17 @@ def safe_url(url, base=BASE):
 
 def identity(page):
     if page.select_one('input[type="password"]'):
-        raise SessionExpired("MyOralia session expired. " + RECONNECT)
+        raise SessionExpired("MyOralia session expired. " + reconnect_hint())
     # Help modals reuse the header ID, so welcome text identifies the account header.
     headers = " ".join(text(header) for header in page.select("#page-header"))
     match = re.search(r"Bienvenue\s+(.+?)(?=\s+Compte|\s+Mon profil|$)", headers)
     if not match or not page.select_one('a[href*="logout=1"]'):
-        raise click.ClickException("MyOralia did not return a recognized authenticated page.")
+        # The page title tells a maintenance or error page from a layout change.
+        title = text(page.select_one("title")) or "untitled"
+        raise click.ClickException(
+            f"MyOralia did not return a recognized authenticated page (page title: {title!r}). "
+            "Retry in a minute; if it persists, the website layout changed."
+        )
     return match[1].strip()
 
 

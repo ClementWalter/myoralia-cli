@@ -3,7 +3,8 @@
 **Visibility: public.**
 
 Read your [MyOralia](https://myoralia.fr/) copropriétaire account from the terminal,
-using your signed-in Chrome session. Supports account discovery, building and
+using your signed-in Chrome session, or on a machine without a browser the
+session the Mac saved to your vault. Supports account discovery, building and
 agency information, tantièmes, agenda, general meetings, news, statements,
 recursive document listing, and PDF downloads.
 
@@ -22,31 +23,52 @@ dependencies pinned exactly as in `pyproject.toml`. Contributors can use
 
 ## Authentication
 
-Sign in at `https://myoralia.fr/` in Chrome, then:
+On a Mac, sign in at `https://myoralia.fr/` in Chrome, then:
 
 ```console
 myoralia connect --json
 myoralia whoami --json
-myoralia doctor --json
+myoralia auth-status --json
 ```
 
-`connect` (or `login --browser chrome`) imports only MyOralia cookies, validates them against the live account,
-then atomically saves them with mode `0600` beneath
-`$XDG_CONFIG_HOME/myoralia-cli` (default `~/.config/myoralia-cli`). A failed login
-preserves the previous session. Browser cookie decryption may require access to
-the operating system credential store. Passwords are entered only on the website.
+`connect` (or `login --browser chrome`) imports only MyOralia cookies, validates
+them against the live account, then atomically saves them with mode `0600` as
+`$XDG_CONFIG_HOME/myoralia-cli/config.json` (default `~/.config/myoralia-cli`). A
+failed login preserves the previous session. Browser cookie decryption may require
+access to the operating system credential store. Passwords are entered only on
+the website.
 
 For another Chrome profile, `login --cookie-file` accepts its Cookies database.
 For an existing local Chrome DevTools connection, use `login --cdp-url`.
 For a Chrome cookie JSON export, use `login --cookie-stdin`; it accepts a cookie
 array or an object with a `cookies` array. See `myoralia login --help`.
 
-The CLI uses the validated snapshot until it expires. Repeat `connect` to import
-the current Chrome session. Online page reads check authenticated content and
-the account identity; HTTP 200 alone is not treated as authentication.
-Cached document reads use the local session identity without contacting the site.
-`logout` deletes the local CLI session, is safe to repeat, and leaves Chrome
-signed in. Read commands never silently log the CLI back in.
+Every command loads the saved session. When MyOralia says it expired and Chrome
+holds a fresh one, the command imports Chrome's, validates it against the same
+account holder, saves it, and carries on. Online page reads check authenticated
+content and the account identity; HTTP 200 alone is not treated as
+authentication. Cached document reads use the saved identity without contacting
+the site.
+
+### Machines without a browser (the vault)
+
+When the optional `claudine-secret` broker is installed, every save also goes to
+the user's 1Password vault (`claudine-secret auth save myoralia`, session on
+stdin), so a Linux box with no Chrome loads the same session. Loading prefers a
+local save not yet in the vault (marked by `config.pending`), then the vault,
+then `config.json`. Without the broker, `config.json` is the only copy.
+
+```console
+myoralia auth-status --json   # source (vault, pending, local, none), no secrets
+myoralia auth-sync            # on the Mac: validate (refresh from Chrome) and push
+```
+
+`auth-sync` exits 3 while the vault write is still pending (1Password not
+unlocked). When the session expires on a box, the error says the fix: sign in
+at myoralia.fr in Chrome on the Mac, then run `myoralia auth-sync` there.
+
+`logout` deletes the local working copy, is safe to repeat, and leaves Chrome
+signed in and the vault copy in place.
 
 ## Read your account
 
@@ -118,7 +140,8 @@ interruption resumes them. Identical PDF contents share one SHA-256-addressed
 file, while every website reference and source section remains in the catalog.
 Sync returns a nonzero exit code if any section or download fails. If a download
 response indicates session expiry, it validates authentication and stops with
-completed PDFs checkpointed. Sign in again, run `connect`, and rerun `sync`.
+completed PDFs checkpointed. Sign in again, run `connect` (on a box: `auth-sync`
+on the Mac), and rerun `sync`.
 
 With `$MYORALIA_DOWNLOAD_DIR` set (`~` and `$VARS` expand), `documents download`
 without a destination copies the PDF there instead of returning the cache path,

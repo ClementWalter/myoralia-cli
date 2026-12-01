@@ -23,6 +23,7 @@ CONTEXT = {"help_option_names": ["-h", "--help"]}
         "Examples:\n"
         "  myoralia connect\n"
         "  myoralia whoami --json\n"
+        "  myoralia auth-status --json\n"
         "  myoralia accounts list --json\n"
         "  myoralia documents list --json"
     ),
@@ -30,7 +31,7 @@ CONTEXT = {"help_option_names": ["-h", "--help"]}
 @click.version_option(__version__, prog_name="myoralia")
 @click.pass_context
 def cli(ctx):
-    """Read your MyOralia account using a Chrome session."""
+    """Read your MyOralia account with Chrome's session, or the vault's on a machine without one."""
     if ctx.invoked_subcommand is None:
         click.echo(ctx.get_help())
 
@@ -99,8 +100,8 @@ def save_validated(cookies, as_json):
 @cli.command(epilog="\b\nExamples:\n  myoralia logout --json")
 @json_option
 def logout(as_json):
-    """Remove local CLI credentials; the Chrome website stays signed in."""
-    auth.config_path().unlink(missing_ok=True)
+    """Remove local CLI credentials; the Chrome website and the vault copy stay."""
+    auth.forget_local()
     emit({"authenticated": False, "scope": "local-cli"}, as_json)
 
 
@@ -118,15 +119,80 @@ def doctor(as_json):
     """Check local credential permissions and live authentication."""
     with Client() as client:
         data = client.whoami()
-    mode = auth.config_path().stat().st_mode & 0o777
-    if mode & 0o077:
+    # A session loaded from the vault has no working copy on this machine.
+    path = auth.config_path()
+    mode = path.stat().st_mode & 0o777 if path.exists() else None
+    if mode is not None and mode & 0o077:
         raise click.ClickException(
             "Session file is readable by other users; rerun `myoralia connect`."
         )
     emit(
-        {"ok": True, "session_permissions": oct(mode), "account_count": len(data["accounts"])},
+        {
+            "ok": True,
+            "session_permissions": oct(mode) if mode is not None else None,
+            "account_count": len(data["accounts"]),
+        },
         as_json,
     )
+
+
+@cli.command(
+    "auth-status", epilog="\b\nExamples:\n  myoralia auth-status\n  myoralia auth-status --json"
+)
+@json_option
+def auth_status(as_json):
+    """Where the saved session lives: vault, pending or local (no secrets, no network)."""
+    meta = auth.status()
+    if as_json:
+        click.echo(json.dumps(meta))
+    else:
+        click.echo(
+            f"{meta['source']}; pending={meta['pending']}; local={meta['local']}; "
+            f"browser={meta['browser']}"
+        )
+
+
+@cli.command("auth-sync", epilog="\b\nExamples:\n  myoralia auth-sync")
+def auth_sync():
+    """Validate the session (refreshing it from Chrome when expired) and push it to the vault.
+
+    Exits 3 while the vault write is still pending (e.g. 1Password was not unlocked).
+    """
+    config = fresh_session()
+    meta = auth.sync_to_vault(config)
+    if not meta:
+        raise click.ClickException(
+            "Vault broker `claudine-secret` unavailable; the local session is kept."
+        )
+    click.echo(json.dumps(meta))
+    if meta.get("pending"):
+        raise click.exceptions.Exit(3)
+
+
+def fresh_session():
+    """The working copy if MyOralia still accepts it, else Chrome's session, saved locally."""
+    config = auth.local_config()
+    if config:
+        try:
+            cookies = auth.normalize_cookies(config)
+            with Client(cookies) as client:
+                client.expected_identity = config.get("identity")
+                client.whoami()
+            return {**config, "cookies": cookies}
+        except auth.SessionExpired:
+            if not auth.browser_available():
+                raise
+    elif not auth.browser_available():
+        raise click.ClickException("No MyOralia session on this machine. " + auth.reconnect_hint())
+    log.info("Reading MyOralia cookies from Chrome…")
+    cookies = auth.chrome_cookies()
+    with Client(cookies) as client:
+        client.expected_identity = config.get("identity")
+        identity = client.whoami()["name"]
+    config = {"cookies": cookies, "identity": identity}
+    auth.pending_path().touch(mode=0o600)
+    auth.write_local(config)
+    return config
 
 
 @cli.group(epilog="\b\nExamples:\n  myoralia accounts list --json")

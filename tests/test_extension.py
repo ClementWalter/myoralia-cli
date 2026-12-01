@@ -75,11 +75,20 @@ def test_connect_is_not_hidden_from_tools():
     assert "connect" in CliRunner().invoke(cli, ["--help"]).output
 
 
-def test_not_connected_names_the_connect_tool():
+@pytest.fixture
+def signed_out_chrome(monkeypatch):
+    def signed_out(cookie_file=None):
+        raise auth.SessionExpired("No live MyOralia session cookie. " + auth.reconnect_hint())
+
+    monkeypatch.setattr(auth, "browser_available", lambda: True)
+    monkeypatch.setattr(auth, "chrome_cookies", signed_out)
+
+
+def test_not_connected_names_the_connect_tool(signed_out_chrome):
     assert "`connect` tool" in CliRunner().invoke(cli, ["whoami"]).output
 
 
-def test_not_connected_names_the_keychain_prompt():
+def test_not_connected_names_the_keychain_prompt(signed_out_chrome):
     assert "Always Allow" in CliRunner().invoke(cli, ["whoami"]).output
 
 

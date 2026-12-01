@@ -1,12 +1,15 @@
 """Follow fresh account links and perform only observed read operations."""
 
+import logging
 from urllib.parse import urlencode, urlparse
 
 import click
 from curl_cffi import requests
 
-from . import parsing
-from .auth import RECONNECT, SessionExpired, load_session
+from . import auth, parsing
+from .auth import SessionExpired
+
+log = logging.getLogger(__name__)
 
 SECTIONS = {
     "building": "bien_coproprietaire.php",
@@ -22,15 +25,37 @@ SECTIONS = {
 
 
 class Client:
+    """A MyOralia session: given cookies as is, or else the saved one, falling back to Chrome's.
+
+    Without explicit cookies, a saved session that turns out expired is replaced once
+    by the signed-in Chrome's, which is then saved (and synced to the vault).
+    """
+
     def __init__(self, cookies=None):
-        saved = load_session() if cookies is None else None
-        self.expected_identity = saved.get("identity") if saved else None
         self.session = requests.Session(impersonate="chrome")
-        for cookie in cookies if cookies is not None else saved["cookies"]:
+        self.account_page = None
+        self.expected_identity = None
+        # Set while the cookies in use come from Chrome and are not saved yet.
+        self.unsaved_cookies = None
+        self.can_refresh = cookies is None
+        if cookies is None:
+            saved = auth.saved_session()
+            if saved:
+                cookies = saved["cookies"]
+                self.expected_identity = saved.get("identity")
+            elif auth.browser_available():
+                cookies = self.unsaved_cookies = auth.chrome_cookies()
+                self.can_refresh = False
+            else:
+                raise click.ClickException("Not connected to MyOralia. " + auth.reconnect_hint())
+        self.use(cookies)
+
+    def use(self, cookies):
+        self.session.cookies.clear()
+        for cookie in cookies:
             self.session.cookies.set(
                 cookie["name"], cookie["value"], domain=cookie["domain"], path=cookie["path"]
             )
-        self.account_page = None
 
     def __enter__(self):
         return self
@@ -56,7 +81,7 @@ class Client:
                         method = "GET"
                     continue
                 if response.status_code in {401, 403}:
-                    raise SessionExpired("MyOralia rejected this session. " + RECONNECT)
+                    raise SessionExpired("MyOralia rejected this session. " + auth.reconnect_hint())
                 if response.status_code != 200:
                     raise click.ClickException(f"MyOralia returned HTTP {response.status_code}.")
                 return response
@@ -93,7 +118,20 @@ class Client:
 
     def accounts(self):
         if self.account_page is None:
-            self.account_page = self.page(parsing.BASE + "selection_account.php")
+            url = parsing.BASE + "selection_account.php"
+            try:
+                self.account_page = self.page(url)
+            except SessionExpired:
+                if not (self.can_refresh and auth.browser_available()):
+                    raise
+                log.info("Saved MyOralia session expired; importing the one from Chrome…")
+                self.can_refresh = False
+                self.unsaved_cookies = auth.chrome_cookies()
+                self.use(self.unsaved_cookies)
+                self.account_page = self.page(url)
+            if self.unsaved_cookies is not None:
+                auth.save_session(self.unsaved_cookies, parsing.identity(self.account_page))
+                self.unsaved_cookies = None
         return parsing.accounts(self.account_page)
 
     def whoami(self):

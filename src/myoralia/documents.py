@@ -16,10 +16,12 @@ log = logging.getLogger(__name__)
 
 @contextmanager
 def catalog(account=None, offline=False, refresh=False):
-    identity = auth.load_session()["identity"]
-    choices = cached_accounts(identity)
+    # Offline reads need a saved identity; online ones can import Chrome's session.
+    identity = (auth.load_session() if offline else auth.saved_session()).get("identity")
+    choices = cached_accounts(identity) if identity else []
     if not offline and (refresh or not choices or (account and account not in choices)):
         with Client() as client:
+            identity = client.whoami()["name"]
             choices = [row["id"] for row in client.accounts()]
     matches = [choice for choice in choices if choice == account] if account else choices
     if len(matches) != 1:

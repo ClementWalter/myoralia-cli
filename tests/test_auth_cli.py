@@ -3,6 +3,8 @@
 import json
 import os
 import subprocess
+import sys
+from pathlib import Path
 
 import click
 import pytest
@@ -59,8 +61,8 @@ def test_logout_is_idempotent():
     assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
 
 
-def test_logged_out_command_has_actionable_error():
-    assert "myoralia connect" in CliRunner().invoke(cli, ["whoami"]).output
+def test_logged_out_command_without_chrome_names_auth_sync():
+    assert "myoralia auth-sync" in CliRunner().invoke(cli, ["whoami"]).output
 
 
 def test_bare_cli_is_successful_discovery():
@@ -87,6 +89,8 @@ def test_missing_download_id_is_usage_error():
         ["logout"],
         ["whoami"],
         ["doctor"],
+        ["auth-status"],
+        ["auth-sync"],
         ["accounts"],
         ["accounts", "list"],
         ["documents"],
@@ -105,19 +109,32 @@ def test_help_has_examples(arguments):
     assert "Example" in CliRunner().invoke(cli, [*arguments, "--help"]).output
 
 
-def test_subprocess_json_stdout_is_parseable():
+@pytest.fixture
+def bare_machine(tmp_path):
+    """A subprocess environment with no Chrome profile and no vault broker in reach."""
+    home = tmp_path / "home"
+    home.mkdir()
+    return {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"]),
+    }
+
+
+def test_subprocess_json_stdout_is_parseable(bare_machine):
     result = subprocess.run(
         ["myoralia", "logout", "--json"],
         capture_output=True,
         text=True,
         check=True,
-        env=os.environ.copy(),
+        env=bare_machine,
     )
     assert json.loads(result.stdout) == {"authenticated": False, "scope": "local-cli"}
 
 
-def test_subprocess_error_uses_stderr():
+def test_subprocess_error_uses_stderr(bare_machine):
     result = subprocess.run(
-        ["myoralia", "whoami", "--json"], capture_output=True, text=True, env=os.environ.copy()
+        ["myoralia", "whoami", "--json"], capture_output=True, text=True, env=bare_machine
     )
-    assert "myoralia connect" in result.stderr
+    assert "myoralia auth-sync" in result.stderr

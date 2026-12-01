@@ -1,7 +1,18 @@
-"""Import Chrome sessions and keep validated credentials in owner-only local files."""
+"""MyOralia sessions: the signed-in Chrome's on a Mac, the vault's on a machine without one.
 
+A session is ``{"cookies": [...], "identity": "<account holder>"}``. Its working
+copy is ``~/.config/myoralia-cli/config.json`` (chmod 600, written atomically);
+the ``claudine-secret auth`` broker mirrors it in the 1Password vault so any
+machine can load it. A ``config.pending`` marker sits next to the working copy
+while a save has not reached the vault yet.
+"""
+
+import glob
 import json
+import logging
 import os
+import shutil
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -11,7 +22,10 @@ from urllib.request import urlopen
 import click
 import websocket
 
+log = logging.getLogger(__name__)
+
 ORIGIN = "https://myoralia.fr"
+CONNECTOR = "myoralia"
 # How to get a session back, phrased for a terminal and for Claude Desktop,
 # where `connect` is a tool. The keychain prompt is named because denying it
 # looks exactly like being signed out.
@@ -20,15 +34,50 @@ RECONNECT = (
     "`connect` tool in Claude). If macOS asks to let `security` use the "
     '"Chrome Safe Storage" keychain item, click Always Allow.'
 )
+# A machine without Chrome (a Linux box) only loads what a Mac saved to the vault.
+REMOTE_RECONNECT = (
+    "This machine has no Chrome session to import. On the Mac, sign in at "
+    "https://myoralia.fr in Chrome, then run `myoralia auth-sync` there; this "
+    "machine then loads the session from the vault."
+)
+# Cookie stores browser_cookie3 reads, on macOS and on Linux.
+CHROME_COOKIE_GLOBS = (
+    "~/Library/Application Support/Google/Chrome/*/Cookies",
+    "~/.config/google-chrome/*/Cookies",
+    "~/.config/chromium/*/Cookies",
+)
 
 
 class SessionExpired(click.ClickException):
     """An expired provider session requires login before more downloads are attempted."""
 
 
-def config_path():
+def browser_available():
+    """Whether this machine has a Chrome cookie store to import a session from."""
+    return any(glob.glob(os.path.expanduser(pattern)) for pattern in CHROME_COOKIE_GLOBS)
+
+
+def reconnect_hint():
+    """The fix for a missing or expired session on this machine."""
+    return RECONNECT if browser_available() else REMOTE_RECONNECT
+
+
+def config_dir():
     root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    return root / "myoralia-cli" / "session.json"
+    return root / "myoralia-cli"
+
+
+def config_path():
+    return config_dir() / "config.json"
+
+
+def pending_path():
+    return config_path().with_suffix(".pending")
+
+
+def legacy_path():
+    """The working copy's former name, migrated to ``config.json`` on first read."""
+    return config_dir() / "session.json"
 
 
 def normalize_cookies(value):
@@ -56,7 +105,7 @@ def normalize_cookies(value):
             continue
         result.append({key: row[key] for key in ("name", "value", "domain", "path")})
     if not any(row["name"] == "PHPSESSID" for row in result):
-        raise click.ClickException("No live MyOralia session cookie in Chrome. " + RECONNECT)
+        raise SessionExpired("No live MyOralia session cookie. " + reconnect_hint())
     return result
 
 
@@ -69,7 +118,7 @@ def chrome_cookies(cookie_file=None):
         # Provider errors can contain local credential details.
         raise click.ClickException(
             "Could not read Chrome cookies. "
-            + RECONNECT
+            + reconnect_hint()
             + " From a terminal, login --cdp-url or login --cookie-stdin also work."
         ) from exc
     return normalize_cookies(
@@ -128,24 +177,147 @@ def cdp_cookies(endpoint):
         ) from exc
 
 
-def save_session(cookies, identity):
-    path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, temporary = tempfile.mkstemp(dir=path.parent)
+def broker_helper():
+    """Path of the optional `claudine-secret` vault broker."""
+    return shutil.which("claudine-secret") or str(Path.home() / ".local/bin/claudine-secret")
+
+
+def auth_broker(operation, config=None):
+    """Talk to the vault broker; the session travels on stdin, never in argv.
+
+    Returns ``{}`` when the broker is missing, fails, or holds nothing.
+    """
+    args = [broker_helper(), "auth", operation, CONNECTOR]
+    if operation == "status":
+        args.append("--json")
     try:
-        with os.fdopen(fd, "w") as stream:
-            json.dump({"cookies": cookies, "identity": identity}, stream, ensure_ascii=False)
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+        result = subprocess.run(
+            args,
+            input=json.dumps(config) if config is not None else None,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    # Exit 3 is the broker's "pending / not available" answer, still with metadata.
+    if result.returncode not in (0, 3) or not result.stdout.strip():
+        return {}
+    if operation == "load" and result.returncode != 0:
+        return {}
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def local_config():
+    """The working copy, migrating the former ``session.json`` name; ``{}`` when absent."""
+    path, legacy = config_path(), legacy_path()
+    if not path.exists() and legacy.exists():
+        os.replace(legacy, path)
+        # The migrated copy has never reached the vault.
+        pending_path().touch(mode=0o600)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def read_config():
+    """A local save not yet in the vault first, then the vault, then the working copy."""
+    if pending_path().exists():
+        data = local_config()
+        if data:
+            return data
+    vault = auth_broker("load")
+    if vault.get("cookies"):
+        return vault
+    return local_config()
+
+
+def saved_session():
+    """The saved session with validated cookies, or ``{}`` when none is usable."""
+    data = read_config()
+    try:
+        data["cookies"] = normalize_cookies(data)
+    except click.ClickException:
+        return {}
+    return data
 
 
 def load_session():
+    session = saved_session()
+    if not session:
+        raise click.ClickException("Not connected to MyOralia. " + reconnect_hint())
+    return session
+
+
+def write_local(config):
+    """Atomic chmod-600 write of the working copy."""
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary = tempfile.mkstemp(prefix=".auth-", dir=path.parent)
     try:
-        data = json.loads(config_path().read_text())
-        if not isinstance(data, dict):
-            raise ValueError("Session must be an object")
-        data["cookies"] = normalize_cookies(data)
-        return data
-    except (OSError, ValueError, KeyError) as exc:
-        raise click.ClickException("Not connected to MyOralia. " + RECONNECT) from exc
+        with os.fdopen(fd, "w") as stream:
+            json.dump(config, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    legacy_path().unlink(missing_ok=True)
+
+
+def sync_to_vault(config):
+    """Push the session to the vault; returns the broker's metadata (``{}`` if unreachable).
+
+    The pending marker is cleared only once the vault holds the session.
+    """
+    if not Path(broker_helper()).exists():
+        # No vault on this machine: the working copy is the source.
+        pending_path().unlink(missing_ok=True)
+        return {}
+    meta = auth_broker("save", config)
+    if meta.get("source") == "vault" and not meta.get("pending"):
+        pending_path().unlink(missing_ok=True)
+    return meta
+
+
+def save_session(cookies, identity):
+    """Save the working copy, then sync it to the vault on a best-effort basis."""
+    config = {"cookies": cookies, "identity": identity}
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    pending_path().touch(mode=0o600)
+    write_local(config)
+    meta = sync_to_vault(config)
+    if pending_path().exists():
+        log.warning(
+            "MyOralia session saved locally; vault synchronization is pending "
+            "(`myoralia auth-sync`)."
+        )
+    return meta
+
+
+def forget_local():
+    """Remove the working copy, its former name and the pending marker."""
+    for path in (config_path(), legacy_path(), pending_path()):
+        path.unlink(missing_ok=True)
+
+
+def status():
+    """Where the session lives, without secrets."""
+    meta = auth_broker("status") or {
+        "connector": CONNECTOR,
+        "source": "local" if config_path().exists() or legacy_path().exists() else "none",
+        "pending": False,
+        "last_sync": None,
+    }
+    meta["local"] = config_path().exists() or legacy_path().exists()
+    meta["browser"] = browser_available()
+    if pending_path().exists():
+        meta.update(source="pending", pending=True)
+    return meta
