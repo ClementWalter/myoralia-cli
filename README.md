@@ -52,11 +52,15 @@ the site.
 
 ### Machines without a browser (the vault)
 
-When the optional `claudine-secret` broker is installed, every save also goes to
-the user's 1Password vault (`claudine-secret auth save myoralia`, session on
-stdin), so a Linux box with no Chrome loads the same session. Loading prefers a
-local save not yet in the vault (marked by `config.pending`), then the vault,
-then `config.json`. Without the broker, `config.json` is the only copy.
+When the optional `claudine-secret` broker is installed, `myoralia auth-sync`
+stores the session in the user's 1Password vault (`claudine-secret auth save
+myoralia`, session on stdin), so a Linux box with no Chrome loads the same
+session. It is the only command that writes the vault, so the Touch ID prompt
+appears only there: `connect`, `login` and the automatic refresh from Chrome
+save `config.json` and leave a `config.pending` marker saying it is newer than
+the vault. Loading prefers that pending copy, then the vault, then
+`config.json`. Without the broker, `config.json` is the only copy and no
+marker is kept.
 
 ```console
 myoralia auth-status --json   # source (vault, pending, local, none), no secrets

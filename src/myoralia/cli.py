@@ -190,7 +190,7 @@ def fresh_session():
         client.expected_identity = config.get("identity")
         identity = client.whoami()["name"]
     config = {"cookies": cookies, "identity": identity}
-    auth.pending_path().touch(mode=0o600)
+    auth.mark_pending()
     auth.write_local(config)
     return config
 

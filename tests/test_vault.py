@@ -36,6 +36,8 @@ class StubBroker:
             "import json, pathlib, sys\n"
             "here = pathlib.Path(__file__).parent\n"
             "(here / 'argv.json').write_text(json.dumps(sys.argv[1:]))\n"
+            "with open(here / 'operations.log', 'a') as log:\n"
+            "    log.write(sys.argv[2] + '\\n')\n"
             "(here / 'stdin.txt').write_text(sys.stdin.read())\n"
             "replies = json.loads((here / 'replies.json').read_text())\n"
             "reply = replies.get(sys.argv[2], {'code': 3, 'body': {}})\n"
@@ -56,6 +58,11 @@ class StubBroker:
     @property
     def argv(self):
         return json.loads((self.directory / "argv.json").read_text())
+
+    @property
+    def operations(self):
+        log = self.directory / "operations.log"
+        return log.read_text().split() if log.exists() else []
 
     @property
     def stdin(self):
@@ -129,35 +136,34 @@ def test_former_session_file_is_migrated():
     assert json.loads(auth.config_path().read_text())["cookies"][0]["value"] == "legacy"
 
 
-def test_migrated_session_is_pending_for_the_vault():
+def test_migrated_session_is_pending_for_the_vault(broker):
     auth.config_dir().mkdir(parents=True)
     auth.legacy_path().write_text(json.dumps(session("legacy")))
     auth.read_config()
     assert auth.pending_path().exists()
 
 
-# -- saving ------------------------------------------------------------------- #
-def test_save_sends_the_session_on_stdin(vault_saves):
-    auth.save_session(session("secret-value")["cookies"], "Example User")
-    assert json.loads(vault_saves.stdin)["cookies"][0]["value"] == "secret-value"
-
-
-def test_save_keeps_the_session_out_of_argv(vault_saves):
-    auth.save_session(session("secret-value")["cookies"], "Example User")
-    assert "secret-value" not in " ".join(vault_saves.argv)
-
-
-def test_save_names_the_connector(vault_saves):
-    auth.save_session(session("x")["cookies"], "Example User")
-    assert vault_saves.argv == ["auth", "save", "myoralia"]
-
-
-def test_save_reaching_the_vault_clears_pending(vault_saves):
-    auth.save_session(session("x")["cookies"], "Example User")
+def test_migrated_session_without_a_broker_is_not_pending():
+    auth.config_dir().mkdir(parents=True)
+    auth.legacy_path().write_text(json.dumps(session("legacy")))
+    auth.read_config()
     assert not auth.pending_path().exists()
 
 
-def test_save_not_reaching_the_vault_stays_pending(vault_write_pending):
+def test_migration_never_writes_the_vault(vault_saves):
+    auth.config_dir().mkdir(parents=True)
+    auth.legacy_path().write_text(json.dumps(session("legacy")))
+    auth.read_config()
+    assert "save" not in vault_saves.operations
+
+
+# -- saving: local only, auth-sync is the single vault writer ----------------- #
+def test_save_never_writes_the_vault(vault_saves):
+    auth.save_session(session("x")["cookies"], "Example User")
+    assert vault_saves.operations == []
+
+
+def test_save_with_a_broker_stays_pending(vault_saves):
     auth.save_session(session("x")["cookies"], "Example User")
     assert auth.pending_path().exists()
 
@@ -167,7 +173,7 @@ def test_save_without_a_broker_is_not_pending():
     assert not auth.pending_path().exists()
 
 
-def test_save_writes_an_owner_only_working_copy(vault_write_pending):
+def test_save_writes_an_owner_only_working_copy(vault_saves):
     auth.save_session(session("x")["cookies"], "Example User")
     assert auth.config_path().stat().st_mode & 0o777 == 0o600
 
@@ -201,6 +207,21 @@ def live_working_copy(monkeypatch):
         "request",
         lambda self, url, method="GET": SimpleNamespace(content=AUTHENTICATED, headers={}),
     )
+
+
+def test_auth_sync_sends_the_session_on_stdin(live_working_copy, vault_saves):
+    CliRunner().invoke(cli, ["auth-sync"])
+    assert json.loads(vault_saves.stdin)["cookies"][0]["value"] == "valid"
+
+
+def test_auth_sync_keeps_the_session_out_of_argv(live_working_copy, vault_saves):
+    CliRunner().invoke(cli, ["auth-sync"])
+    assert "valid" not in " ".join(vault_saves.argv)
+
+
+def test_auth_sync_names_the_connector(live_working_copy, vault_saves):
+    CliRunner().invoke(cli, ["auth-sync"])
+    assert vault_saves.argv == ["auth", "save", "myoralia"]
 
 
 def test_auth_sync_reaching_the_vault_exits_zero(live_working_copy, vault_saves):
@@ -251,6 +272,25 @@ def test_expired_saved_session_is_replaced_by_chrome(signed_in_chrome):
     with Client() as client:
         client.accounts()
     assert auth.read_config()["cookies"][0]["value"] == "fresh"
+
+
+def test_chrome_refresh_never_writes_the_vault(signed_in_chrome, vault_saves):
+    write_local(session("expired"))
+    with Client() as client:
+        client.accounts()
+    assert "save" not in vault_saves.operations
+
+
+def test_chrome_refresh_leaves_the_session_pending(signed_in_chrome, vault_saves):
+    write_local(session("expired"))
+    with Client() as client:
+        client.accounts()
+    assert auth.pending_path().exists()
+
+
+def test_connect_never_writes_the_vault(signed_in_chrome, vault_saves):
+    CliRunner().invoke(cli, ["connect"])
+    assert "save" not in vault_saves.operations
 
 
 def test_no_saved_session_imports_chrome(signed_in_chrome):
