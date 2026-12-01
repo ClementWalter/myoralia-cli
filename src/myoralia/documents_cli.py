@@ -6,7 +6,7 @@ from pathlib import Path
 import click
 
 from . import documents as service
-from .auth import RECONNECT
+from .auth import reconnect_hint
 from .cache import atomic_write
 from .output import account_option, emit, json_option
 
@@ -161,7 +161,7 @@ def sync(account, refresh_files, output, as_json):
         if result.get("session_expired"):
             raise click.ClickException(
                 "Session expired; downloaded PDFs are saved. "
-                + RECONNECT
+                + reconnect_hint()
                 + " Then rerun this sync to resume."
             )
         raise click.ClickException("Sync incomplete; see errors above. Rerun to resume.")

@@ -1,6 +1,6 @@
 ---
 name: myoralia-cli
-description: Read the user's MyOralia coproprietaire account with the myoralia CLI, including building information, agency contacts, tantiemes, agenda, general meetings, statements, and PDF documents. Reuses a signed-in Chrome session.
+description: Read the user's MyOralia coproprietaire account with the myoralia CLI, including building information, agency contacts, tantiemes, agenda, general meetings, statements, and PDF documents. Reuses a signed-in Chrome session on a Mac, and on a machine without a browser (a Linux box) the session the Mac saved to the 1Password vault.
 ---
 
 # MyOralia CLI
@@ -17,20 +17,32 @@ package from the checkout's `src/`.
 
 ## Authentication
 
-Start with `myoralia whoami --json`. If the session is missing or expired, ask
-the user to sign in on `https://myoralia.fr/` in Chrome, then run
-`myoralia connect` (it reads the Chrome session, validates it and saves it; it
-is the `connect` tool under Claude Desktop). `login --browser chrome` does the
-same from a terminal. The CLI also accepts a Chrome cookie export through `login --cookie-stdin` and
-an existing local DevTools connection through `login --cdp-url`.
-If `connect` still reports an expired session, Chrome is signed out too: only
-the user can fix that. Ask them, in your reply, to sign in on myoralia.fr in
-Chrome, and do not retry `connect`/`login` until they say so. Meanwhile, work
-from the cache with `--offline` (`documents list`, `documents download`), and to
-search inside PDFs use the cache path from `documents status --json`; state that
-the answer comes from the cache and give its `fetched_at` date.
-Never put cookie values in command arguments, documentation, or responses.
-`logout` removes only the local CLI session and does not log Chrome out.
+Start with `myoralia whoami --json`. The session is loaded from, in order: a
+local save not yet in the vault, the vault (`claudine-secret auth load
+myoralia`), then `~/.config/myoralia-cli/config.json`. On a Mac, an expired
+saved session is replaced by the signed-in Chrome's automatically and saved
+(and pushed to the vault). `myoralia auth-status --json` says where the session
+lives (`source`: vault, pending, local, none) without secrets.
+
+If the session is missing or expired:
+
+- **On the Mac** (Chrome present): ask the user to sign in on
+  `https://myoralia.fr/` in Chrome, then run `myoralia connect` (the `connect`
+  tool under Claude Desktop). If `connect` still reports an expired session,
+  Chrome is signed out too: only the user can fix that. Ask them, in your reply,
+  to sign in on myoralia.fr in Chrome, and do not retry until they say so.
+- **On a box** (no browser; the error says "This machine has no Chrome
+  session"): the user must sign in at myoralia.fr in Chrome on the Mac, then run
+  `myoralia auth-sync` on the Mac (it asks for Touch ID to write 1Password; exit
+  3 means the write is still pending). The box then loads it from the vault.
+
+Meanwhile, work from the cache with `--offline` (`documents list`, `documents
+download`), and to search inside PDFs use the cache path from `documents status
+--json`; state that the answer comes from the cache and give its `fetched_at`
+date. `login --browser chrome`, `login --cookie-stdin` and `login --cdp-url` are
+the terminal variants of `connect`. Never put cookie values in command
+arguments, documentation, or responses. `logout` removes only the local working
+copy; Chrome and the vault copy stay.
 
 ## Output conventions
 
@@ -58,8 +70,10 @@ myoralia documents download DOCUMENT_ID -o OUTPUT.pdf --offline
 myoralia documents sync --output DIRECTORY --json
 myoralia documents status --json            # cache location, coverage, failures
 
-# Local session only (no website writes exist)
+# Session only (no website writes exist)
+myoralia auth-status --json                 # vault / pending / local, no secrets
 myoralia connect                            # import the signed-in Chrome session
+myoralia auth-sync                          # Mac: validate/refresh, push to the vault
 myoralia logout --json
 ```
 
